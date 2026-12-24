@@ -15,10 +15,19 @@ import (
 	"time"
 )
 
+// ServerOverride is a declarative per-suffix / sub-registry override from rules/overrides.yaml.
+type ServerOverride struct {
+	WhoisServer string `json:"whoisServer"`
+	RdapServer  string `json:"rdapServer"`
+	Rule        string `json:"rule"`
+	Note        string `json:"note"`
+}
+
 var (
 	statusCodes map[string]bool
 	statusMaps  map[string]map[string]string
 	whoisRules  map[string]map[string]any
+	overrides   map[string]ServerOverride
 	reCache     = map[string]*regexp.Regexp{}
 )
 
@@ -43,7 +52,8 @@ func LoadRulesBytes(b []byte) error {
 			Codes []string                     `json:"codes"`
 			Maps  map[string]map[string]string `json:"maps"`
 		} `json:"status"`
-		Whois map[string]map[string]any `json:"whois"`
+		Whois     map[string]map[string]any `json:"whois"`
+		Overrides map[string]ServerOverride `json:"overrides"`
 	}
 	if err := json.Unmarshal(b, &compiled); err != nil {
 		return err
@@ -54,6 +64,24 @@ func LoadRulesBytes(b []byte) error {
 	}
 	statusMaps = compiled.Status.Maps
 	whoisRules = compiled.Whois
+	overrides = map[string]ServerOverride{}
+	for k, v := range compiled.Overrides {
+		overrides[strings.ToLower(k)] = v
+	}
+	return nil
+}
+
+// FindOverride returns the longest-matching suffix override for domain (e.g. "ukserp.ac.uk" → "ac.uk").
+func FindOverride(domain string) *ServerOverride {
+	low := strings.ToLower(strings.TrimRight(strings.TrimSpace(domain), "."))
+	labels := strings.Split(low, ".")
+	for i := 1; i < len(labels); i++ {
+		suffix := strings.Join(labels[i:], ".")
+		if ov, ok := overrides[suffix]; ok {
+			c := ov
+			return &c
+		}
+	}
 	return nil
 }
 
@@ -700,7 +728,7 @@ var (
 	reYmdMon     = regexp.MustCompile(`^([0-9]{4})-([A-Za-z]{3})-([0-9]{2})`)
 	reYmdHmsTz   = regexp.MustCompile(`^([0-9]{4})-([0-9]{2})-([0-9]{2})[ T]([0-9]{2}):([0-9]{2}):([0-9]{2}).*\(UTC([+-]?[0-9]{1,2})\)`)
 	reEnDate1    = regexp.MustCompile(`^(?:[A-Za-z]{3},?\s+)?([A-Za-z]{3,9})\s+([0-9]{1,2})(?:st|nd|rd|th)?,?\s+(?:([0-9]{2}):([0-9]{2}):([0-9]{2})\s+)?([0-9]{4})`)
-	reEnDate2    = regexp.MustCompile(`^([0-9]{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]{3,9})\s+([0-9]{4})(?:\s+(?:at\s+)?([0-9]{2}):([0-9]{2}):([0-9]{2}))?`)
+	reEnDate2    = regexp.MustCompile(`^(?:[A-Za-z]{3,9},?\s+)?([0-9]{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]{3,9})\s+([0-9]{4})(?:\s+(?:at\s+)?([0-9]{2}):([0-9]{2}):([0-9]{2}))?`)
 	reTzGmt      = regexp.MustCompile(`(?i)(?:GMT|UTC)\s*([+-])([0-9]{1,2})(?::([0-9]{2}))?`)
 	reTzNum      = regexp.MustCompile(`([+-])([0-9]{2}):?([0-9]{2})\b`)
 	reTzNamed    = regexp.MustCompile(`(?i)\b(JST|KST|CLST|CLT|EEST|EET|CEST|CET|BRT|MSK|IST)\b`)

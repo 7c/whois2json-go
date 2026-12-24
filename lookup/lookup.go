@@ -94,6 +94,49 @@ func Perform(domain string) (map[string]any, error) {
 		return nil, fmt.Errorf("unknown tld: %s", tld)
 	}
 
+	// 0) Per-suffix / delegated sub-registry override (rules/overrides.yaml, e.g. .ac.uk → whois.ja.net).
+	if ov := engine.FindOverride(domain); ov != nil {
+		ovRateLimited := false
+		if ov.RdapServer != "" {
+			obj, code, err := rdapLookup(domain, ov.RdapServer)
+			switch {
+			case err == nil && code == 200:
+				r := rdap.MapDomain(domain, tld, ov.RdapServer, obj)
+				r["raw"] = rawJSON(obj)
+				return annotate(r, domain, tld, ov.RdapServer, "rdap"), nil
+			case code == 404:
+				return annotate(notFoundResult(obj), domain, tld, ov.RdapServer, "rdap"), nil
+			case code == 429:
+				ovRateLimited = true
+			}
+		}
+		ruleKey := ov.Rule
+		if ruleKey == "" {
+			ruleKey = tld
+		}
+		if ov.WhoisServer != "" && engine.HasRule(ruleKey) {
+			raw, err := whoisLookup(domain, ov.WhoisServer)
+			if err != nil {
+				if ovRateLimited {
+					return annotate(rateLimitedResult(), domain, tld, ov.RdapServer, "rdap"), nil
+				}
+				return nil, err
+			}
+			r, err := engine.Run(domain, ruleKey, ov.WhoisServer, raw)
+			if err != nil {
+				if ovRateLimited {
+					return annotate(rateLimitedResult(), domain, tld, ov.RdapServer, "rdap"), nil
+				}
+				return nil, err
+			}
+			r["raw"] = raw
+			return annotate(r, domain, tld, ov.WhoisServer, "whois"), nil
+		}
+		if ovRateLimited {
+			return annotate(rateLimitedResult(), domain, tld, ov.RdapServer, "rdap"), nil
+		}
+	}
+
 	// 1) RDAP first.
 	rdapRateLimited := false
 	if len(td.RdapServers) > 0 {
@@ -255,6 +298,12 @@ func rdapGet(url string) (map[string]any, int, error) {
 			continue // retry server errors with backoff
 		}
 		if resp.StatusCode == 404 {
+			// Guard against HTML 404 error pages (e.g. broken Tomcat/nginx on rdap.nic.net.ng):
+			// an HTML 404 is never an authoritative "domain is free" RDAP response.
+			trimmed := strings.ToLower(strings.TrimSpace(string(body)))
+			if strings.HasPrefix(trimmed, "<!doctype") || strings.HasPrefix(trimmed, "<html") || strings.HasPrefix(trimmed, "<head") {
+				return nil, 0, fmt.Errorf("rdap %s: HTML 404 (server misconfigured)", url)
+			}
 			var obj map[string]any
 			_ = json.Unmarshal(body, &obj)
 			return obj, 404, nil
@@ -334,6 +383,20 @@ func Plan(query string) map[string]any {
 	}
 	tld := extractTLD(dom)
 	p := map[string]any{"query": query, "kind": "domain", "host": host, "domain": dom, "tld": tld}
+	if ov := engine.FindOverride(dom); ov != nil {
+		if ov.RdapServer != "" {
+			p["source"], p["server"] = "rdap", ov.RdapServer
+			return p
+		}
+		ruleKey := ov.Rule
+		if ruleKey == "" {
+			ruleKey = tld
+		}
+		if ov.WhoisServer != "" && engine.HasRule(ruleKey) {
+			p["source"], p["server"] = "whois", ov.WhoisServer
+			return p
+		}
+	}
 	td, _ := wsw.TldDetails(tld)
 	switch {
 	case len(td.RdapServers) > 0:
