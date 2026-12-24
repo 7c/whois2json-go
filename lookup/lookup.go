@@ -16,9 +16,9 @@ import (
 	"time"
 
 	wsw "github.com/7c/whoisserver-world-go"
-	"github.com/7c/whois2json-go/dataset"
-	"github.com/7c/whois2json-go/engine"
-	"github.com/7c/whois2json-go/rdap"
+	"github.com/7c/whois2json-go/v3/dataset"
+	"github.com/7c/whois2json-go/v3/engine"
+	"github.com/7c/whois2json-go/v3/rdap"
 )
 
 // TLD data (registrable-domain reduction + whois/rdap servers) comes from the

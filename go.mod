@@ -1,4 +1,4 @@
-module github.com/7c/whois2json-go
+module github.com/7c/whois2json-go/v3
 
 go 1.25
 

@@ -14,16 +14,16 @@ Part of the 4-language byte-identical **whois2json** client family:
 
 ```bash
 # Install self-contained binary directly with go install (zero external data files needed):
-go install github.com/7c/whois2json-go/cmd/whois2json@latest
+go install github.com/7c/whois2json-go/v3/cmd/whois2json@latest
 
 # Or pin a specific release tag:
-go install github.com/7c/whois2json-go/cmd/whois2json@v3.5.0
+go install github.com/7c/whois2json-go/v3/cmd/whois2json@v3.5.0
 ```
 
 ## Use as a Library Package
 
 ```bash
-go get github.com/7c/whois2json-go
+go get github.com/7c/whois2json-go/v3
 ```
 
 ```go
@@ -31,7 +31,7 @@ package main
 
 import (
     "fmt"
-    "github.com/7c/whois2json-go/lookup"
+    "github.com/7c/whois2json-go/v3/lookup"
 )
 
 func main() {
