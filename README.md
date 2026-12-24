@@ -1,6 +1,6 @@
 # whois2json (Go)
 
-[![Version](https://img.shields.io/badge/version-v3.5.1-blue)](#)
+[![Version](https://img.shields.io/badge/version-v3.5.2-blue)](#)
 [![Supported TLDs](https://img.shields.io/badge/TLDs-1353%2F1437-brightgreen)](CAPABILITIES.md)
 [![License: ISC](https://img.shields.io/badge/license-ISC-lightgrey)](LICENSE)
 
@@ -24,8 +24,10 @@ Part of the 4-language byte-identical **whois2json** client family:
 ```bash
 go install github.com/7c/whois2json-go/v3/cmd/whois2json@latest
 # or pin this release:
-go install github.com/7c/whois2json-go/v3/cmd/whois2json@v3.5.1
+go install github.com/7c/whois2json-go/v3/cmd/whois2json@v3.5.2
 ```
+
+Or download prebuilt self-contained binaries (Linux/macOS/Windows, `amd64`/`arm64`) from **[GitHub Releases](https://github.com/7c/whois2json-go/releases/tag/v3.5.2)**.
 
 ```bash
 whois2json example.com nic.de 8.8.8.8 AS15169
