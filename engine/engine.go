@@ -119,6 +119,49 @@ func detect(rule map[string]any, raw, domain string) (outcome, message, errorKin
 	return "", "", "", nil, whoisErr{"unrecognized WHOIS format"}
 }
 
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+func domainValueMatches(actualRaw, domain string) bool {
+	fields := strings.Fields(strings.TrimSpace(actualRaw))
+	if len(fields) == 0 {
+		return false
+	}
+	a := strings.ToLower(strings.Trim(fields[0], "."))
+	d := strings.ToLower(strings.TrimRight(strings.TrimSpace(domain), "."))
+	if a == "" || d == "" {
+		return false
+	}
+	if a == d {
+		return true
+	}
+	aLabels := strings.Split(a, ".")
+	dLabels := strings.Split(d, ".")
+	if len(aLabels) != len(dLabels) || len(aLabels) < 2 {
+		return false
+	}
+	for i := range aLabels {
+		al, dl := aLabels[i], dLabels[i]
+		if al == dl {
+			continue
+		}
+		if !isASCII(al) && strings.HasPrefix(dl, "xn--") {
+			continue
+		}
+		if !isASCII(dl) && strings.HasPrefix(al, "xn--") {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 func evalPred(p map[string]any, raw, domain string) bool {
 	sub := func(s string) string { return strings.ReplaceAll(s, "{domain}", domain) }
 	if v, ok := p["contains"]; ok {
@@ -137,6 +180,10 @@ func evalPred(p map[string]any, raw, domain string) bool {
 	}
 	if v, ok := p["keyExists"]; ok {
 		return kv(raw, v.(string)) != nil
+	}
+	if v, ok := p["keyMatchesDomain"]; ok {
+		actual := kv(raw, v.(string))
+		return actual != nil && domainValueMatches(*actual, domain)
 	}
 	if v, ok := p["keyEquals"]; ok {
 		ke := v.(map[string]any)

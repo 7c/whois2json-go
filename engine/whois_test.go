@@ -120,4 +120,24 @@ func TestNoRuleGuessesAndUnicodeDates(t *testing.T) {
 			t.Errorf("A13/B6 %s: got outcome %v, want registered", tc[0], res["outcome"])
 		}
 	}
+
+	// A3: answer for a different domain must never be classified as registered.
+	a3Mismatches := [][4]string{
+		{"a.ac", "ac", "whois.nic.ac", "Domain Name: b.ac\r\nCreation Date: 2020-01-01T00:00:00Z\r\nRegistry Expiry Date: 2027-01-01T00:00:00Z\r\n"},
+		{"a.de", "de", "whois.denic.de", "Domain: b.de\nStatus: connect\n"},
+		{"a.tr", "tr", "whois.trabis.gov.tr", "** Domain Name: b.tr\r\nCreated on..............: 2020-Jan-01.\r\n"},
+		{"a.jp", "jp", "whois.jprs.jp", "[Domain Name]                   B.JP\n"},
+		{"a.cl", "cl", "whois.nic.cl", "Domain name: b.cl\nCreation date: 2020-01-01 00:00:00 CLST\n"},
+		{"a.gg", "gg", "whois.gg", "Domain:\n     b.gg\n\nDomain Status:\n     Active\n"},
+		{"a.kg", "kg", "whois.kg", "Domain B.KG (ACTIVE)\n"},
+		{"other.xn--90a3ac", "xn--90a3ac", "whois.rnids.rs", "Domain name: 656.срб\n"},
+	}
+	for _, tc := range a3Mismatches {
+		if res, err := Run(tc[0], tc[1], tc[2], tc[3]); err == nil && res["outcome"] == "registered" {
+			t.Errorf("A3 %s: mismatched WHOIS response was classified as registered", tc[0])
+		}
+	}
+	if res, err := Run("656.xn--90a3ac", "xn--90a3ac", "whois.rnids.rs", "Domain name: 656.срб\n"); err != nil || res["outcome"] != "registered" {
+		t.Errorf("A3 IDN positive case failed: res=%v err=%v", res, err)
+	}
 }

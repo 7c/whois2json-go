@@ -25,6 +25,7 @@ type Domain struct {
 	Domain string `json:"domain,omitempty"`
 	Source string `json:"source,omitempty"`
 	Error string `json:"error,omitempty"`
+	ErrorKind string `json:"errorKind,omitempty"`
 	Handle string `json:"handle,omitempty"`
 	Dnssec bool `json:"dnssec,omitempty"`
 	Redacted bool `json:"redacted,omitempty"`

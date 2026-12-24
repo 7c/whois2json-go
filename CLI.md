@@ -9,10 +9,10 @@
 go install github.com/7c/whois2json-go/v3/cmd/whois2json@latest
 
 # Or pin a specific release tag:
-go install github.com/7c/whois2json-go/v3/cmd/whois2json@v3.7.2
+go install github.com/7c/whois2json-go/v3/cmd/whois2json@v3.8.0
 ```
 
-Prebuilt static binaries (`linux`, `darwin`, `windows` × `amd64`/`arm64` + `SHA256SUMS.txt`) are also attached to **[GitHub Releases](https://github.com/7c/whois2json-go/releases/tag/v3.7.2)**.
+Prebuilt static binaries (`linux`, `darwin`, `windows` × `amd64`/`arm64` + `SHA256SUMS.txt`) are also attached to **[GitHub Releases](https://github.com/7c/whois2json-go/releases/tag/v3.8.0)**.
 
 ## Complete `--help` Output
 
