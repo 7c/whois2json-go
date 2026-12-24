@@ -7,7 +7,7 @@
 ```bash
 go get github.com/7c/whois2json-go/v3
 # or pin this release:
-go get github.com/7c/whois2json-go/v3@v3.5.2
+go get github.com/7c/whois2json-go/v3@v3.6.0
 ```
 
 > The `dataset` package embeds `rules.generated.json` via `//go:embed`, and TLD metadata comes from `whoisserver-world-go`, so your Go binary is **100% self-contained** with zero external data files required.
@@ -32,6 +32,8 @@ func main() {
 		log.Fatal(err)
 	}
 	lookup.SetTimeout(10 * time.Second)
+	// Optional native proxy for both RDAP & WHOIS (socks4/4a/5/5h/http/https):
+	// _ = lookup.SetProxy("socks5://user:pass@127.0.0.1:1080")
 
 	// 1. Domain lookup (RDAP-first, automatic WHOIS fallback for ccTLDs like .de):
 	dom, err := lookup.Perform("nic.de")

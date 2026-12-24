@@ -83,6 +83,7 @@ func renderUsage() string {
   %s  per-query network timeout in ms (default: 15000, range 500..120000)
   %s  on-disk shared JSON cache dir (reusable across TS/Go/Rust/Python CLIs)
   %s cache TTL in seconds (default: 3600)
+  %s  route RDAP & WHOIS via socks4/socks4a/socks5/socks5h/http/https proxy
   %s         print a 1-line colored batch summary to stderr
   %s          output JSON, pretty-printed (default)
   %s    output JSON, single line (minified)
@@ -133,7 +134,7 @@ func renderUsage() string {
 		flag("--server <uri>"), flag("--tld <tld>"), flag("--data <dir>"), flag("--color"),
 		flag("--raw"), flag("--verify"), flag("--dry"),
 		flag("--stdin"), flag("-j, --concurrency <N>"), flag("--only <csv>"), flag("--expiring <days>"),
-		flag("--timeout <ms>"), flag("--cache <dir>"), flag("--cache-ttl <sec>"), flag("--stats"),
+		flag("--timeout <ms>"), flag("--cache <dir>"), flag("--cache-ttl <sec>"), flag("--proxy <url>"), flag("--stats"),
 		flag("--json"), flag("--compact|-c"),
 		flag("--ndjson|--jsonl"), flag("--csv"), flag("--yaml|--yml"), flag("--xml"),
 		flag("--md"), flag("--text|--txt"), flag("--help"),
@@ -179,6 +180,7 @@ func main() {
 	timeoutFlag := fs.Int("timeout", 15000, "per-query network timeout in ms (500..120000)")
 	cacheDirFlag := fs.String("cache", "", "on-disk shared JSON cache directory")
 	cacheTTLFlag := fs.Int64("cache-ttl", 3600, "cache TTL in seconds (>= 1)")
+	proxyFlag := fs.String("proxy", "", "route RDAP & WHOIS via socks4/socks4a/socks5/socks5h/http/https proxy")
 	statsFlag := fs.Bool("stats", false, "print batch summary to stderr")
 	help := fs.Bool("help", false, "show help")
 
@@ -223,6 +225,12 @@ func main() {
 	if *cacheTTLFlag < 1 {
 		fmt.Fprintf(os.Stderr, "Invalid --cache-ttl value: %d (must be integer >= 1)\n", *cacheTTLFlag)
 		os.Exit(2)
+	}
+	if strings.TrimSpace(*proxyFlag) != "" {
+		if err := lookup.SetProxy(*proxyFlag); err != nil {
+			fmt.Fprintf(os.Stderr, "Invalid --proxy value: %v\n", err)
+			os.Exit(2)
+		}
 	}
 	lookup.SetTimeout(time.Duration(*timeoutFlag) * time.Millisecond)
 	var diskCache *DiskCache
@@ -298,6 +306,9 @@ func main() {
 		var err error
 		if *dry {
 			rec = lookup.Plan(q)
+			if p := lookup.GetParsedProxy(); p != nil {
+				rec["proxy"] = p.RedactedURL()
+			}
 		} else {
 			now := time.Now().UTC()
 			if cached, ok := diskCache.Get(q, *server, *raw, *verify); ok {

@@ -130,6 +130,59 @@ func statusHasReserved(rdap map[string]any) bool {
 	return false
 }
 
+var blocked404Markers = []string{
+	"blocked domain",
+	"globalblock",
+	"blocked by",
+	"reserved domain",
+	"domain is reserved",
+	"prohibited string",
+}
+
+// IsBlockedRdap404 inspects an RDAP HTTP 404 JSON body for registry-blocked /
+// reserved notices (e.g. Identity Digital GlobalBlock), preventing false-free.
+func IsBlockedRdap404(doc map[string]any) bool {
+	if doc == nil {
+		return false
+	}
+	var texts []string
+	if t, ok := doc["title"].(string); ok {
+		texts = append(texts, t)
+	}
+	if desc, ok := doc["description"].([]any); ok {
+		for _, d := range desc {
+			if s, ok := d.(string); ok {
+				texts = append(texts, s)
+			}
+		}
+	}
+	if notices, ok := doc["notices"].([]any); ok {
+		for _, n := range notices {
+			nm, ok := n.(map[string]any)
+			if !ok {
+				continue
+			}
+			if t, ok := nm["title"].(string); ok {
+				texts = append(texts, t)
+			}
+			if desc, ok := nm["description"].([]any); ok {
+				for _, d := range desc {
+					if s, ok := d.(string); ok {
+						texts = append(texts, s)
+					}
+				}
+			}
+		}
+	}
+	joined := strings.ToLower(strings.Join(texts, "\n"))
+	for _, m := range blocked404Markers {
+		if strings.Contains(joined, m) {
+			return true
+		}
+	}
+	return false
+}
+
 /* ----------------------------- fields ----------------------------- */
 
 func eventDate(rdap map[string]any, action string) any {

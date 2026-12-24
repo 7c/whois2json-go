@@ -4,6 +4,7 @@
 package lookup
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -58,7 +59,7 @@ func PerformServer(domain, server string) (map[string]any, error) {
 			return nil, err
 		}
 		if code == 404 {
-			return annotate(freeResult(), domain, tld, server, "rdap"), nil
+			return annotate(notFoundResult(obj), domain, tld, server, "rdap"), nil
 		}
 		if code != 200 {
 			return nil, fmt.Errorf("rdap lookup failed (%d) for %s", code, domain)
@@ -99,7 +100,7 @@ func Perform(domain string) (map[string]any, error) {
 			r["raw"] = rawJSON(obj)
 			return annotate(r, domain, tld, td.RdapServers[0], "rdap"), nil
 		case code == 404:
-			return annotate(freeResult(), domain, tld, td.RdapServers[0], "rdap"), nil
+			return annotate(notFoundResult(obj), domain, tld, td.RdapServers[0], "rdap"), nil
 		}
 		// transient/other → fall through to WHOIS
 	}
@@ -124,6 +125,15 @@ func Perform(domain string) (map[string]any, error) {
 // TS CLI uses. The CLI drops "raw" unless --raw is set.
 func freeResult() map[string]any {
 	return map[string]any{"outcome": "free", "raw": `{"notFound":true}`}
+}
+
+// notFoundResult classifies an RDAP HTTP 404 response: returns "reserved" when
+// the 404 JSON body carries blocked/reserved notices (e.g. GlobalBlock), else "free".
+func notFoundResult(obj map[string]any) map[string]any {
+	if rdap.IsBlockedRdap404(obj) {
+		return map[string]any{"outcome": "reserved", "raw": rawJSON(obj)}
+	}
+	return freeResult()
 }
 
 // rawJSON re-serializes a parsed RDAP object for the "raw" field (a string, as TS).
@@ -158,7 +168,18 @@ func whoisLookup(domain, server string) (string, error) {
 	if dialTimeout > 10*time.Second {
 		dialTimeout = 10 * time.Second
 	}
-	conn, err := net.DialTimeout("tcp", server+":43", dialTimeout)
+	host, port, err := splitTargetHostPort(server, 43)
+	if err != nil {
+		return "", err
+	}
+	addr := net.JoinHostPort(host, strconv.Itoa(port))
+
+	var conn net.Conn
+	if p := GetParsedProxy(); p != nil {
+		conn, err = DialViaProxy(context.Background(), p, addr, dialTimeout)
+	} else {
+		conn, err = net.DialTimeout("tcp", addr, dialTimeout)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -182,7 +203,7 @@ func rdapLookup(domain, base string) (map[string]any, int, error) {
 // (timeout/reset) or a 429/5xx — IP/ASN go through the single rdap.org redirector,
 // so a transient blip there must not fail an otherwise-resolvable query.
 func rdapGet(url string) (map[string]any, int, error) {
-	client := &http.Client{Timeout: networkTimeout}
+	client := newHTTPClient(networkTimeout)
 	var lastErr error
 	for attempt := 0; attempt < 2; attempt++ {
 		req, _ := http.NewRequest("GET", url, nil)
@@ -200,6 +221,11 @@ func rdapGet(url string) (map[string]any, int, error) {
 				time.Sleep(1 * time.Second)
 			}
 			continue // retry rate-limit / server errors with backoff
+		}
+		if resp.StatusCode == 404 {
+			var obj map[string]any
+			_ = json.Unmarshal(body, &obj)
+			return obj, 404, nil
 		}
 		if resp.StatusCode != 200 {
 			return nil, resp.StatusCode, nil

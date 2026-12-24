@@ -77,7 +77,7 @@ func Run(domain, tld, whoisServer, raw string) (map[string]any, error) {
 		}
 	}
 
-	outcome, message, fixed, err := detect(rule, raw, domain)
+	outcome, message, errorKind, fixed, err := detect(rule, raw, domain)
 	if err != nil {
 		return nil, err
 	}
@@ -88,7 +88,11 @@ func Run(domain, tld, whoisServer, raw string) (map[string]any, error) {
 		if message == "" {
 			message = "server error"
 		}
-		return map[string]any{"outcome": "error", "error": message}, nil
+		m := map[string]any{"outcome": "error", "error": message}
+		if errorKind != "" {
+			m["errorKind"] = errorKind
+		}
+		return m, nil
 	case "registered":
 		return buildRegistered(rule, raw, fixed)
 	default:
@@ -98,7 +102,7 @@ func Run(domain, tld, whoisServer, raw string) (map[string]any, error) {
 
 /* ----------------------------- detection ----------------------------- */
 
-func detect(rule map[string]any, raw, domain string) (outcome, message string, fixed []string, err error) {
+func detect(rule map[string]any, raw, domain string) (outcome, message, errorKind string, fixed []string, err error) {
 	steps, _ := rule["detect"].([]any)
 	for _, sAny := range steps {
 		step := sAny.(map[string]any)
@@ -106,13 +110,13 @@ func detect(rule map[string]any, raw, domain string) (outcome, message string, f
 			if d == "throw" {
 				break
 			}
-			return d.(string), getStr(step, "message"), strSlice(step["status"]), nil
+			return d.(string), getStr(step, "message"), getStr(step, "errorKind"), strSlice(step["status"]), nil
 		}
 		if evalPred(step["when"].(map[string]any), raw, domain) {
-			return step["outcome"].(string), getStr(step, "message"), strSlice(step["status"]), nil
+			return step["outcome"].(string), getStr(step, "message"), getStr(step, "errorKind"), strSlice(step["status"]), nil
 		}
 	}
-	return "", "", nil, whoisErr{"unrecognized WHOIS format"}
+	return "", "", "", nil, whoisErr{"unrecognized WHOIS format"}
 }
 
 func evalPred(p map[string]any, raw, domain string) bool {
@@ -378,25 +382,20 @@ func fieldDate(raw string, ex map[string]any, key string) (any, error) {
 			return iso(t), nil
 		}
 		return nil, whoisErr{"invalid date " + *v}
-	case "ymdhms": // "YYYY-MM-DD HH:MM:SS" (.cn) — UTC
-		s := *v
-		if len(s) >= 19 {
-			s = strings.Replace(s[:19], "T", " ", 1)
-		}
-		t, err := time.Parse("2006-01-02 15:04:05", s)
-		if err != nil {
+	case "ymdhms": // "YYYY-MM-DD HH:MM:SS[ +03:00|CLST|GMT+0:00]" — UTC (shifts when TZ present)
+		m := reYmdHms.FindStringSubmatch(*v)
+		if m == nil {
 			return nil, whoisErr{"invalid ymdhms date " + *v}
 		}
-		return iso(t), nil
+		tzMin := trailingTzMinutes(m[7])
+		t := time.Date(ai(m[1]), time.Month(ai(m[2])), ai(m[3]), ai(m[4]), ai(m[5]), ai(m[6]), 0, time.UTC)
+		return iso(t.Add(-time.Duration(tzMin) * time.Minute)), nil
 	case "ymd-compact": // "YYYYMMDD" possibly with a trailing token (.br) — UTC midnight
-		s := *v
-		if len(s) >= 8 {
-			s = s[:8]
-		}
-		t, err := time.Parse("20060102", s)
-		if err != nil {
+		m := reYmdCompact.FindStringSubmatch(*v)
+		if m == nil {
 			return nil, whoisErr{"invalid ymd-compact date " + *v}
 		}
+		t := time.Date(ai(m[1]), time.Month(ai(m[2])), ai(m[3]), 0, 0, 0, 0, time.UTC)
 		return iso(t), nil
 	case "ymd-dot": // "YYYY.MM.DD[ HH:MM:SS]" (.pl, .kr) — UTC
 		m := reYmdDot.FindStringSubmatch(*v)
@@ -405,13 +404,17 @@ func fieldDate(raw string, ex map[string]any, key string) (any, error) {
 		}
 		t := time.Date(ai(m[1]), time.Month(ai(m[2])), ai(m[3]), ai(m[4]), ai(m[5]), ai(m[6]), 0, time.UTC)
 		return iso(t), nil
-	case "dmy": // "DD[./-]MM[./-]YYYY[ HH:MM:SS]" (.pt, .rs, .im, .ax, .sm, .hk, .il) — UTC
+	case "dmy": // "DD[./-]MM[./-]YYYY[ HH:MM:SS][ TZ]" (.pt, .rs, .tn, .il, ...) — UTC (shifts when TZ present)
 		m := reDmy.FindStringSubmatch(*v)
 		if m == nil {
 			return nil, whoisErr{"invalid dmy date " + *v}
 		}
+		tzMin := 0
+		if m[4] != "" {
+			tzMin = trailingTzMinutes(m[7])
+		}
 		t := time.Date(ai(m[3]), time.Month(ai(m[2])), ai(m[1]), ai(m[4]), ai(m[5]), ai(m[6]), 0, time.UTC)
-		return iso(t), nil
+		return iso(t.Add(-time.Duration(tzMin) * time.Minute)), nil
 	case "dmy-mon": // "DD-Mon-YYYY[ HH:MM:SS]" (.qa) — UTC
 		m := reDmyMon.FindStringSubmatch(*v)
 		mo := -1
@@ -423,13 +426,29 @@ func fieldDate(raw string, ex map[string]any, key string) (any, error) {
 		}
 		t := time.Date(ai(m[3]), time.Month(mo+1), ai(m[1]), ai(m[4]), ai(m[5]), ai(m[6]), 0, time.UTC)
 		return iso(t), nil
-	case "ymd-slash": // "YYYY/MM/DD[ HH:MM:SS]" (.jp) — UTC
+	case "ymd-slash": // "YYYY/MM/DD[ HH:MM:SS][ (JST)]" (.jp) — UTC (shifts when TZ present)
 		m := reYmdSlash.FindStringSubmatch(*v)
 		if m == nil {
 			return nil, whoisErr{"invalid ymd-slash date " + *v}
 		}
+		tzMin := 0
+		if m[4] != "" {
+			tzMin = trailingTzMinutes(m[7])
+		}
 		t := time.Date(ai(m[1]), time.Month(ai(m[2])), ai(m[3]), ai(m[4]), ai(m[5]), ai(m[6]), 0, time.UTC)
-		return iso(t), nil
+		return iso(t.Add(-time.Duration(tzMin) * time.Minute)), nil
+	case "en-date": // "Tue Dec 12 2000" (.be), "Tue Jan 16 10:31:46 2001" (.kg), "30th April 2003 at 00:00:00.000" (.gg/.je)
+		if m := reEnDate1.FindStringSubmatch(*v); m != nil {
+			if mo := monthIndexFull(m[1]); mo >= 0 {
+				return iso(time.Date(ai(m[6]), time.Month(mo+1), ai(m[2]), ai(m[3]), ai(m[4]), ai(m[5]), 0, time.UTC)), nil
+			}
+		}
+		if m := reEnDate2.FindStringSubmatch(*v); m != nil {
+			if mo := monthIndexFull(m[2]); mo >= 0 {
+				return iso(time.Date(ai(m[3]), time.Month(mo+1), ai(m[1]), ai(m[4]), ai(m[5]), ai(m[6]), 0, time.UTC)), nil
+			}
+		}
+		return nil, whoisErr{"invalid en-date " + *v}
 	}
 	return nil, whoisErr{"unsupported date format"}
 }
@@ -625,15 +644,31 @@ func transform(v string, ts []string) string {
 }
 
 var (
-	reYmdDot   = regexp.MustCompile(`^(\d{4})\.\s*(\d{2})\.\s*(\d{2})(?:[ T](\d{2}):(\d{2}):(\d{2}))?`)
-	reDmy      = regexp.MustCompile(`^(\d{2})[./-](\d{2})[./-](\d{4})(?:[ T](\d{2}):(\d{2}):(\d{2}))?`)
-	reDmyMon   = regexp.MustCompile(`^(\d{1,2})[-\s]([A-Za-z]{3})[-\s](\d{4})(?:[ T](\d{2}):(\d{2}):(\d{2}))?`)
-	reYmdSlash = regexp.MustCompile(`^(\d{4})/(\d{2})/(\d{2})(?:[ T](\d{2}):(\d{2}):(\d{2}))?`)
-	reYmdMon   = regexp.MustCompile(`^(\d{4})-([A-Za-z]{3})-(\d{2})`)
-	reYmdHmsTz = regexp.MustCompile(`^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2}).*\(UTC([+-]?\d{1,2})\)`)
-	reLine     = regexp.MustCompile(`\r?\n`)
-	reMatcher  = regexp.MustCompile(`^/(.*)/([a-z]*)$`)
-	months     = []string{"jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"}
+	reYmdHms     = regexp.MustCompile(`^([0-9]{4})-([0-9]{2})-([0-9]{2})[ T]([0-9]{2}):([0-9]{2}):([0-9]{2})(.*)$`)
+	reYmdCompact = regexp.MustCompile(`^([0-9]{4})([0-9]{2})([0-9]{2})`)
+	reYmdDot     = regexp.MustCompile(`^([0-9]{4})\.\s*([0-9]{2})\.\s*([0-9]{2})(?:[ T]([0-9]{2}):([0-9]{2}):([0-9]{2}))?`)
+	reDmy        = regexp.MustCompile(`^([0-9]{2})[./-]([0-9]{2})[./-]([0-9]{4})(?:[ T]([0-9]{2}):([0-9]{2}):([0-9]{2}))?(.*)$`)
+	reDmyMon     = regexp.MustCompile(`^([0-9]{1,2})[-\s]([A-Za-z]{3})[-\s]([0-9]{4})(?:[ T]([0-9]{2}):([0-9]{2}):([0-9]{2}))?`)
+	reYmdSlash   = regexp.MustCompile(`^([0-9]{4})/([0-9]{2})/([0-9]{2})(?:[ T]([0-9]{2}):([0-9]{2}):([0-9]{2}))?(.*)$`)
+	reYmdMon     = regexp.MustCompile(`^([0-9]{4})-([A-Za-z]{3})-([0-9]{2})`)
+	reYmdHmsTz   = regexp.MustCompile(`^([0-9]{4})-([0-9]{2})-([0-9]{2})[ T]([0-9]{2}):([0-9]{2}):([0-9]{2}).*\(UTC([+-]?[0-9]{1,2})\)`)
+	reEnDate1    = regexp.MustCompile(`^(?:[A-Za-z]{3},?\s+)?([A-Za-z]{3,9})\s+([0-9]{1,2})(?:st|nd|rd|th)?,?\s+(?:([0-9]{2}):([0-9]{2}):([0-9]{2})\s+)?([0-9]{4})`)
+	reEnDate2    = regexp.MustCompile(`^([0-9]{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]{3,9})\s+([0-9]{4})(?:\s+(?:at\s+)?([0-9]{2}):([0-9]{2}):([0-9]{2}))?`)
+	reTzGmt      = regexp.MustCompile(`(?i)(?:GMT|UTC)\s*([+-])([0-9]{1,2})(?::([0-9]{2}))?`)
+	reTzNum      = regexp.MustCompile(`([+-])([0-9]{2}):?([0-9]{2})\b`)
+	reTzNamed    = regexp.MustCompile(`(?i)\b(JST|KST|CLST|CLT|EEST|EET|CEST|CET|BRT|MSK|IST)\b`)
+	reLine       = regexp.MustCompile(`\r?\n`)
+	reMatcher    = regexp.MustCompile(`^/(.*)/([a-z]*)$`)
+	months       = []string{"jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"}
+	monthMapFull = map[string]int{
+		"jan": 0, "january": 0, "feb": 1, "february": 1, "mar": 2, "march": 2, "apr": 3, "april": 3,
+		"may": 4, "jun": 5, "june": 5, "jul": 6, "july": 6, "aug": 7, "august": 7,
+		"sep": 8, "sept": 8, "september": 8, "oct": 9, "october": 9, "nov": 10, "november": 10, "dec": 11, "december": 11,
+	}
+	namedTzMins = map[string]int{
+		"JST": 540, "KST": 540, "CLST": -180, "CLT": -240, "EEST": 180, "EET": 120,
+		"CEST": 120, "CET": 60, "BRT": -180, "MSK": 180, "IST": 330,
+	}
 )
 
 func monthIndex(name string) int {
@@ -646,13 +681,52 @@ func monthIndex(name string) int {
 	return -1
 }
 
+func monthIndexFull(name string) int {
+	if idx, ok := monthMapFull[strings.ToLower(name)]; ok {
+		return idx
+	}
+	return -1
+}
+
+func trailingTzMinutes(tail string) int {
+	if tail == "" {
+		return 0
+	}
+	if m := reTzGmt.FindStringSubmatch(tail); m != nil {
+		sign := 1
+		if m[1] == "-" {
+			sign = -1
+		}
+		h, _ := strconv.Atoi(m[2])
+		mi, _ := strconv.Atoi(m[3])
+		return sign * (h*60 + mi)
+	}
+	if m := reTzNum.FindStringSubmatch(tail); m != nil {
+		sign := 1
+		if m[1] == "-" {
+			sign = -1
+		}
+		h, _ := strconv.Atoi(m[2])
+		mi, _ := strconv.Atoi(m[3])
+		return sign * (h*60 + mi)
+	}
+	if m := reTzNamed.FindStringSubmatch(tail); m != nil {
+		return namedTzMins[strings.ToUpper(m[1])]
+	}
+	return 0
+}
+
 // dateValue resolves the raw date string from either a kv key or a regex group 1.
 func dateValue(raw string, spec map[string]any) *string {
+	scope := raw
+	if sec, ok := spec["section"].(map[string]any); ok {
+		scope = strings.Join(sectionLines(raw, sec), "\n")
+	}
 	if k, ok := spec["kv"].(string); ok {
-		return kv(raw, k)
+		return kv(scope, k)
 	}
 	if pat, ok := spec["regex"].(string); ok {
-		if m := re("(?im)" + pat).FindStringSubmatch(raw); m != nil && len(m) > 1 {
+		if m := re("(?im)" + pat).FindStringSubmatch(scope); m != nil && len(m) > 1 {
 			if v := strings.TrimSpace(m[1]); v != "" {
 				return &v
 			}

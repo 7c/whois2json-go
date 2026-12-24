@@ -43,6 +43,7 @@ func runServe(argv []string) {
 	cacheDir := fs.String("cache", "", "on-disk shared JSON cache directory")
 	cacheTTL := fs.Int64("cache-ttl", 3600, "cache TTL in seconds")
 	timeoutMs := fs.Int("timeout", 15000, "per-query network timeout in ms (500..120000)")
+	proxyFlag := fs.String("proxy", "", "route RDAP & WHOIS via socks4/socks4a/socks5/socks5h/http/https proxy")
 	_ = fs.Parse(argv)
 
 	if *timeoutMs < 500 || *timeoutMs > 120000 {
@@ -52,6 +53,12 @@ func runServe(argv []string) {
 	if *cacheTTL < 1 {
 		fmt.Fprintf(os.Stderr, "Invalid --cache-ttl value: %d (must be >= 1)\n", *cacheTTL)
 		os.Exit(2)
+	}
+	if strings.TrimSpace(*proxyFlag) != "" {
+		if err := lookup.SetProxy(*proxyFlag); err != nil {
+			fmt.Fprintf(os.Stderr, "Invalid --proxy value: %v\n", err)
+			os.Exit(2)
+		}
 	}
 	lookup.SetTimeout(time.Duration(*timeoutMs) * time.Millisecond)
 	if err := lookup.Init(*dataDir); err != nil {

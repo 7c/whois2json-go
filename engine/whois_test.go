@@ -65,3 +65,36 @@ func TestWhoisConformance(t *testing.T) {
 		})
 	}
 }
+
+func TestNoRuleGuessesAndUnicodeDates(t *testing.T) {
+	if err := LoadRules("../dsl/rules.generated.json"); err != nil {
+		t.Fatalf("load rules: %v", err)
+	}
+	garbage := []string{
+		"Too many requests, please try again later.\n",
+		"502 Bad Gateway\n",
+		"Too busy server\n",
+		"-\n",
+		"",
+	}
+	for tld, rule := range whoisRules {
+		srv, _ := rule["expectWhoisServer"].(string)
+		if srv == "" {
+			srv = "whois.nic." + tld
+		}
+		for _, raw := range garbage {
+			if res, err := Run("example."+tld, tld, srv, raw); err == nil {
+				outcome, _ := res["outcome"].(string)
+				if outcome == "free" || outcome == "registered" {
+					t.Errorf("rule .%s guessed %q on garbage input %q", tld, outcome, raw)
+				}
+			}
+		}
+	}
+	if _, err := Run("a.kr", "kr", "whois.kr", "Domain Name : a.kr\nRegistered Date : ٢٠٠٦. ٠٤. ٠٣.\n"); err == nil {
+		t.Errorf("expected error for Arabic-Indic digits")
+	}
+	if _, err := Run("a.at", "at", "whois.nic.at", "domain: a.at\nchanged: 2024111é 19:36:02\n"); err == nil {
+		t.Errorf("expected error for non-ASCII date slice")
+	}
+}

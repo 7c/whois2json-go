@@ -59,3 +59,22 @@ func TestRdapConformance(t *testing.T) {
 		})
 	}
 }
+
+func TestIsBlockedRdap404(t *testing.T) {
+	blocked := map[string]any{
+		"errorCode": float64(404),
+		"notices": []any{
+			map[string]any{
+				"title":       "Blocked Domain",
+				"description": []any{"This name has been blocked by a GlobalBlock service."},
+			},
+		},
+	}
+	if !IsBlockedRdap404(blocked) {
+		t.Fatalf("expected GlobalBlock 404 body to classify as blocked/reserved")
+	}
+	normal := map[string]any{"errorCode": float64(404), "title": "Not Found"}
+	if IsBlockedRdap404(normal) {
+		t.Fatalf("expected normal 404 body not to classify as blocked")
+	}
+}
