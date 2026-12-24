@@ -61,6 +61,9 @@ func PerformServer(domain, server string) (map[string]any, error) {
 		if code == 404 {
 			return annotate(notFoundResult(obj), domain, tld, server, "rdap"), nil
 		}
+		if code == 429 {
+			return annotate(rateLimitedResult(), domain, tld, server, "rdap"), nil
+		}
 		if code != 200 {
 			return nil, fmt.Errorf("rdap lookup failed (%d) for %s", code, domain)
 		}
@@ -92,6 +95,7 @@ func Perform(domain string) (map[string]any, error) {
 	}
 
 	// 1) RDAP first.
+	rdapRateLimited := false
 	if len(td.RdapServers) > 0 {
 		obj, code, err := rdapLookup(domain, td.RdapServers[0])
 		switch {
@@ -101,6 +105,8 @@ func Perform(domain string) (map[string]any, error) {
 			return annotate(r, domain, tld, td.RdapServers[0], "rdap"), nil
 		case code == 404:
 			return annotate(notFoundResult(obj), domain, tld, td.RdapServers[0], "rdap"), nil
+		case code == 429:
+			rdapRateLimited = true
 		}
 		// transient/other → fall through to WHOIS
 	}
@@ -109,16 +115,35 @@ func Perform(domain string) (map[string]any, error) {
 	if len(td.WhoisServer) > 0 && engine.HasRule(tld) {
 		raw, err := whoisLookup(domain, td.WhoisServer[0])
 		if err != nil {
+			if rdapRateLimited {
+				return annotate(rateLimitedResult(), domain, tld, td.RdapServers[0], "rdap"), nil
+			}
 			return nil, err
 		}
 		r, err := engine.Run(domain, tld, td.WhoisServer[0], raw)
 		if err != nil {
+			if rdapRateLimited {
+				return annotate(rateLimitedResult(), domain, tld, td.RdapServers[0], "rdap"), nil
+			}
 			return nil, err
 		}
 		r["raw"] = raw
 		return annotate(r, domain, tld, td.WhoisServer[0], "whois"), nil
 	}
+	if rdapRateLimited {
+		return annotate(rateLimitedResult(), domain, tld, td.RdapServers[0], "rdap"), nil
+	}
 	return nil, fmt.Errorf("no RDAP/WHOIS support for: %s", domain)
+}
+
+// rateLimitedResult is the structured RDAP HTTP 429 caller-quota error result.
+func rateLimitedResult() map[string]any {
+	return map[string]any{
+		"outcome":   "error",
+		"error":     "rate limited (HTTP 429)",
+		"errorKind": "caller",
+		"raw":       `{"status":429}`,
+	}
 }
 
 // freeResult is the RDAP-404 "available" result; carries the same raw marker the
@@ -215,12 +240,19 @@ func rdapGet(url string) (map[string]any, int, error) {
 		}
 		body, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		if resp.StatusCode == 429 || resp.StatusCode >= 500 {
+		if resp.StatusCode == 429 {
+			if attempt == 0 {
+				time.Sleep(1 * time.Second)
+				continue
+			}
+			return nil, 429, nil
+		}
+		if resp.StatusCode >= 500 {
 			lastErr = fmt.Errorf("rdap %s: HTTP %d", url, resp.StatusCode)
 			if attempt == 0 {
 				time.Sleep(1 * time.Second)
 			}
-			continue // retry rate-limit / server errors with backoff
+			continue // retry server errors with backoff
 		}
 		if resp.StatusCode == 404 {
 			var obj map[string]any
