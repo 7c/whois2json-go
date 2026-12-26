@@ -9,10 +9,10 @@
 go install github.com/7c/whois2json-go/v3/cmd/whois2json@latest
 
 # Or pin a specific release tag:
-go install github.com/7c/whois2json-go/v3/cmd/whois2json@v3.9.0
+go install github.com/7c/whois2json-go/v3/cmd/whois2json@v3.10.0
 ```
 
-Prebuilt static binaries (`linux`, `darwin`, `windows` × `amd64`/`arm64` + `SHA256SUMS.txt`) are also attached to **[GitHub Releases](https://github.com/7c/whois2json-go/releases/tag/v3.9.0)**.
+Prebuilt static binaries (`linux`, `darwin`, `windows` × `amd64`/`arm64` + `SHA256SUMS.txt`) are also attached to **[GitHub Releases](https://github.com/7c/whois2json-go/releases/tag/v3.10.0)**.
 
 ## Complete `--help` Output
 
@@ -163,7 +163,7 @@ whois2json --color example.com
 cat <<'EOF' | whois2json -j 8 --ndjson --stats
 # Production fleet
 example.com
-nic.de         # WHOIS-only ccTLD
+nic.at         # WHOIS-only ccTLD
 8.8.8.8
 AS15169
 EOF
@@ -182,7 +182,7 @@ cat brand-ideas.txt | whois2json -j 6 --only free --ndjson
 cat watchlist.txt | whois2json -j 8 --only pendingDelete,redemptionPeriod --csv
 
 # Keep only WHOIS-sourced or IP results:
-whois2json --only whois,ip nic.shop nic.de 8.8.8.8 AS15169
+whois2json --only whois,ip nic.shop nic.at 8.8.8.8 AS15169
 ```
 
 ### 5. Domain Expiry Monitoring in CI / Cron (`--expiring`)

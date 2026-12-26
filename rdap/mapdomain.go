@@ -52,7 +52,7 @@ var reIana = regexp.MustCompile(`(?i)iana`)
 
 // MapDomain maps a parsed RDAP domain object to a canonical result map.
 func MapDomain(domain, tld, rdapServer string, rdap map[string]any) map[string]any {
-	if statusHasReserved(rdap) {
+	if statusHasReserved(rdap) || remarksIndicateReserved(rdap) {
 		return map[string]any{"outcome": "reserved"}
 	}
 	out := map[string]any{"outcome": "registered"}
@@ -124,6 +124,50 @@ func statusHasReserved(rdap map[string]any) bool {
 	arr, _ := rdap["status"].([]any)
 	for _, x := range arr {
 		if s, _ := x.(string); strings.ToLower(s) == "reserved" {
+			return true
+		}
+	}
+	return false
+}
+
+var reservedRemarkMarkers = []string{
+	"domain reserved by",
+	"reserved by the registry",
+	"reserved name",
+	"domain is reserved",
+}
+
+func remarksIndicateReserved(rdap map[string]any) bool {
+	if evs, _ := rdap["events"].([]any); len(evs) > 0 {
+		return false
+	}
+	if ns, _ := rdap["nameservers"].([]any); len(ns) > 0 {
+		return false
+	}
+	remarks, _ := rdap["remarks"].([]any)
+	if len(remarks) == 0 {
+		return false
+	}
+	var texts []string
+	for _, r := range remarks {
+		rm, ok := r.(map[string]any)
+		if !ok {
+			continue
+		}
+		if t, ok := rm["title"].(string); ok {
+			texts = append(texts, t)
+		}
+		if desc, ok := rm["description"].([]any); ok {
+			for _, d := range desc {
+				if s, ok := d.(string); ok {
+					texts = append(texts, s)
+				}
+			}
+		}
+	}
+	joined := strings.ToLower(strings.Join(texts, "\n"))
+	for _, m := range reservedRemarkMarkers {
+		if strings.Contains(joined, m) {
 			return true
 		}
 	}

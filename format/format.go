@@ -21,7 +21,7 @@ var keyOrder = []string{
 	"ageDays", "expiresInDays", "expiringSoon",
 	"registrar", "registrant", "org", "state", "dnssec", "redacted",
 	"contacts", "events", "cidr", "startAddress", "endAddress", "ipVersion",
-	"type", "country", "startAutnum", "endAutnum", "source", "verify", "error",
+	"type", "country", "startAutnum", "endAutnum", "source", "verify", "error", "errorKind", "retryAfter",
 }
 
 var keyRank = func() map[string]int {

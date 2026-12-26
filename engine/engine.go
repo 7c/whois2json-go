@@ -20,6 +20,8 @@ type ServerOverride struct {
 	WhoisServer string `json:"whoisServer"`
 	RdapServer  string `json:"rdapServer"`
 	Rule        string `json:"rule"`
+	Unsupported bool   `json:"unsupported"`
+	ErrorKind   string `json:"errorKind"`
 	Note        string `json:"note"`
 }
 
@@ -71,11 +73,11 @@ func LoadRulesBytes(b []byte) error {
 	return nil
 }
 
-// FindOverride returns the longest-matching suffix override for domain (e.g. "ukserp.ac.uk" → "ac.uk").
+// FindOverride returns the longest-matching suffix override for domain (e.g. "ukserp.ac.uk" → "ac.uk", "police.uk" → "police.uk").
 func FindOverride(domain string) *ServerOverride {
 	low := strings.ToLower(strings.TrimRight(strings.TrimSpace(domain), "."))
 	labels := strings.Split(low, ".")
-	for i := 1; i < len(labels); i++ {
+	for i := 0; i < len(labels); i++ {
 		suffix := strings.Join(labels[i:], ".")
 		if ov, ok := overrides[suffix]; ok {
 			c := ov
@@ -542,6 +544,14 @@ func fieldNameservers(raw string, ex map[string]any) (any, error) {
 		for _, l := range sectionLines(raw, sec) {
 			if v := transform(strings.TrimSpace(l), trans); v != "" {
 				ns = append(ns, v)
+			}
+		}
+	} else if pat, ok := spec["regex"].(string); ok && pat != "" {
+		for _, m := range re("(?im)" + pat).FindAllStringSubmatch(raw, -1) {
+			if len(m) >= 2 {
+				if v := transform(strings.TrimSpace(m[1]), trans); v != "" {
+					ns = append(ns, v)
+				}
 			}
 		}
 	} else {

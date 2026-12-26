@@ -77,12 +77,12 @@ func TestServeLookupDryAndBatch(t *testing.T) {
 	}
 	var plan map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &plan)
-	if plan["domain"] != "nic.de" || plan["source"] != "whois" {
+	if plan["domain"] != "nic.de" || plan["source"] != "rdap" {
 		t.Fatalf("unexpected plan: %v", plan)
 	}
 
 	// POST /lookup batch with concurrency + only filter
-	payload := `{"queries":["nic.shop","nic.de","8.8.8.8","AS15169"],"concurrency":4,"only":"whois,ip","dry":true}`
+	payload := `{"queries":["nic.shop","nic.at","8.8.8.8","AS15169"],"concurrency":4,"only":"whois,ip","dry":true}`
 	brec := httptest.NewRecorder()
 	mux.ServeHTTP(brec, httptest.NewRequest(http.MethodPost, "/lookup", bytes.NewBufferString(payload)))
 	if brec.Code != http.StatusOK {

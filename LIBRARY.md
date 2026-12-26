@@ -7,7 +7,7 @@
 ```bash
 go get github.com/7c/whois2json-go/v3
 # or pin this release:
-go get github.com/7c/whois2json-go/v3@v3.9.0
+go get github.com/7c/whois2json-go/v3@v3.10.0
 ```
 
 > The `dataset` package embeds `rules.generated.json` via `//go:embed`, and TLD metadata comes from `whoisserver-world-go`, so your Go binary is **100% self-contained** with zero external data files required.

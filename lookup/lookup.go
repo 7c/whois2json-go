@@ -54,21 +54,21 @@ func extractTLD(domain string) string {
 func PerformServer(domain, server string) (map[string]any, error) {
 	tld := extractTLD(domain)
 	if strings.HasPrefix(server, "http://") || strings.HasPrefix(server, "https://") {
-		obj, code, err := rdapLookup(domain, server)
+		res, err := rdapLookup(domain, server)
 		if err != nil {
 			return nil, err
 		}
-		if code == 404 {
-			return annotate(notFoundResult(obj), domain, tld, server, "rdap"), nil
+		if res.code == 404 {
+			return annotate(notFoundResult(res.obj), domain, tld, server, "rdap"), nil
 		}
-		if code == 429 {
-			return annotate(rateLimitedResult(), domain, tld, server, "rdap"), nil
+		if res.code == 429 {
+			return annotate(rateLimitedResult(res.rawBody, res.retryAfter), domain, tld, server, "rdap"), nil
 		}
-		if code != 200 {
-			return nil, fmt.Errorf("rdap lookup failed (%d) for %s", code, domain)
+		if res.code != 200 {
+			return nil, fmt.Errorf("rdap lookup failed (%d) for %s", res.code, domain)
 		}
-		r := rdap.MapDomain(domain, tld, server, obj)
-		r["raw"] = rawJSON(obj)
+		r := rdap.MapDomain(domain, tld, server, res.obj)
+		r["raw"] = rawJSON(res.obj)
 		return annotate(r, domain, tld, server, "rdap"), nil
 	}
 	if !engine.HasRule(tld) {
@@ -96,18 +96,34 @@ func Perform(domain string) (map[string]any, error) {
 
 	// 0) Per-suffix / delegated sub-registry override (rules/overrides.yaml, e.g. .ac.uk → whois.ja.net).
 	if ov := engine.FindOverride(domain); ov != nil {
-		ovRateLimited := false
+		if ov.Unsupported {
+			msg := ov.Note
+			if msg == "" {
+				msg = "unsupported TLD or sub-registry"
+			}
+			ek := ov.ErrorKind
+			if ek == "" {
+				ek = "domain"
+			}
+			return annotate(map[string]any{
+				"outcome":   "error",
+				"error":     msg,
+				"errorKind": ek,
+				"raw":       "",
+			}, domain, tld, "", "none"), nil
+		}
+		var ovRateLimited *rdapResp
 		if ov.RdapServer != "" {
-			obj, code, err := rdapLookup(domain, ov.RdapServer)
+			res, err := rdapLookup(domain, ov.RdapServer)
 			switch {
-			case err == nil && code == 200:
-				r := rdap.MapDomain(domain, tld, ov.RdapServer, obj)
-				r["raw"] = rawJSON(obj)
+			case err == nil && res.code == 200:
+				r := rdap.MapDomain(domain, tld, ov.RdapServer, res.obj)
+				r["raw"] = rawJSON(res.obj)
 				return annotate(r, domain, tld, ov.RdapServer, "rdap"), nil
-			case code == 404:
-				return annotate(notFoundResult(obj), domain, tld, ov.RdapServer, "rdap"), nil
-			case code == 429:
-				ovRateLimited = true
+			case err == nil && res.code == 404:
+				return annotate(notFoundResult(res.obj), domain, tld, ov.RdapServer, "rdap"), nil
+			case err == nil && res.code == 429:
+				ovRateLimited = &res
 			}
 		}
 		ruleKey := ov.Rule
@@ -117,39 +133,45 @@ func Perform(domain string) (map[string]any, error) {
 		if ov.WhoisServer != "" && engine.HasRule(ruleKey) {
 			raw, err := whoisLookup(domain, ov.WhoisServer)
 			if err != nil {
-				if ovRateLimited {
-					return annotate(rateLimitedResult(), domain, tld, ov.RdapServer, "rdap"), nil
+				if ovRateLimited != nil {
+					return annotate(rateLimitedResult(ovRateLimited.rawBody, ovRateLimited.retryAfter), domain, tld, ov.RdapServer, "rdap"), nil
 				}
 				return nil, err
 			}
 			r, err := engine.Run(domain, ruleKey, ov.WhoisServer, raw)
 			if err != nil {
-				if ovRateLimited {
-					return annotate(rateLimitedResult(), domain, tld, ov.RdapServer, "rdap"), nil
+				if ovRateLimited != nil {
+					return annotate(rateLimitedResult(ovRateLimited.rawBody, ovRateLimited.retryAfter), domain, tld, ov.RdapServer, "rdap"), nil
 				}
 				return nil, err
 			}
 			r["raw"] = raw
 			return annotate(r, domain, tld, ov.WhoisServer, "whois"), nil
 		}
-		if ovRateLimited {
-			return annotate(rateLimitedResult(), domain, tld, ov.RdapServer, "rdap"), nil
+		if ovRateLimited != nil {
+			return annotate(rateLimitedResult(ovRateLimited.rawBody, ovRateLimited.retryAfter), domain, tld, ov.RdapServer, "rdap"), nil
 		}
 	}
 
 	// 1) RDAP first.
-	rdapRateLimited := false
+	var rdapRateLimited *rdapResp
+	var rdapStubResult map[string]any
 	if len(td.RdapServers) > 0 {
-		obj, code, err := rdapLookup(domain, td.RdapServers[0])
+		res, err := rdapLookup(domain, td.RdapServers[0])
 		switch {
-		case err == nil && code == 200:
-			r := rdap.MapDomain(domain, tld, td.RdapServers[0], obj)
-			r["raw"] = rawJSON(obj)
-			return annotate(r, domain, tld, td.RdapServers[0], "rdap"), nil
-		case code == 404:
-			return annotate(notFoundResult(obj), domain, tld, td.RdapServers[0], "rdap"), nil
-		case code == 429:
-			rdapRateLimited = true
+		case err == nil && res.code == 200:
+			r := rdap.MapDomain(domain, tld, td.RdapServers[0], res.obj)
+			r["raw"] = rawJSON(res.obj)
+			annotated := annotate(r, domain, tld, td.RdapServers[0], "rdap")
+			if isEmptyRdapStub(annotated) && len(td.WhoisServer) > 0 && engine.HasRule(tld) {
+				rdapStubResult = annotated
+			} else {
+				return annotated, nil
+			}
+		case err == nil && res.code == 404:
+			return annotate(notFoundResult(res.obj), domain, tld, td.RdapServers[0], "rdap"), nil
+		case err == nil && res.code == 429:
+			rdapRateLimited = &res
 		}
 		// transient/other → fall through to WHOIS
 	}
@@ -158,35 +180,181 @@ func Perform(domain string) (map[string]any, error) {
 	if len(td.WhoisServer) > 0 && engine.HasRule(tld) {
 		raw, err := whoisLookup(domain, td.WhoisServer[0])
 		if err != nil {
-			if rdapRateLimited {
-				return annotate(rateLimitedResult(), domain, tld, td.RdapServers[0], "rdap"), nil
+			if rdapStubResult != nil {
+				return rdapStubResult, nil
+			}
+			if rdapRateLimited != nil {
+				return annotate(rateLimitedResult(rdapRateLimited.rawBody, rdapRateLimited.retryAfter), domain, tld, td.RdapServers[0], "rdap"), nil
 			}
 			return nil, err
 		}
 		r, err := engine.Run(domain, tld, td.WhoisServer[0], raw)
 		if err != nil {
-			if rdapRateLimited {
-				return annotate(rateLimitedResult(), domain, tld, td.RdapServers[0], "rdap"), nil
+			if rdapStubResult != nil {
+				return rdapStubResult, nil
+			}
+			if rdapRateLimited != nil {
+				return annotate(rateLimitedResult(rdapRateLimited.rawBody, rdapRateLimited.retryAfter), domain, tld, td.RdapServers[0], "rdap"), nil
 			}
 			return nil, err
 		}
 		r["raw"] = raw
 		return annotate(r, domain, tld, td.WhoisServer[0], "whois"), nil
 	}
-	if rdapRateLimited {
-		return annotate(rateLimitedResult(), domain, tld, td.RdapServers[0], "rdap"), nil
+	if rdapStubResult != nil {
+		return rdapStubResult, nil
+	}
+	if rdapRateLimited != nil {
+		return annotate(rateLimitedResult(rdapRateLimited.rawBody, rdapRateLimited.retryAfter), domain, tld, td.RdapServers[0], "rdap"), nil
 	}
 	return nil, fmt.Errorf("no RDAP/WHOIS support for: %s", domain)
 }
 
-// rateLimitedResult is the structured RDAP HTTP 429 caller-quota error result.
-func rateLimitedResult() map[string]any {
-	return map[string]any{
-		"outcome":   "error",
-		"error":     "rate limited (HTTP 429)",
-		"errorKind": "caller",
-		"raw":       `{"status":429}`,
+func isEmptyRdapStub(r map[string]any) bool {
+	if r["outcome"] != "registered" {
+		return false
 	}
+	return r["status"] == nil && r["nameservers"] == nil && r["created"] == nil &&
+		r["updated"] == nil && r["expiration"] == nil && r["registrar"] == nil
+}
+
+type rdapResp struct {
+	obj        map[string]any
+	code       int
+	rawBody    string
+	retryAfter *int
+}
+
+var caller429Markers = []string{
+	"your ip", "rate limit", "quota", "too many requests from", "client limit", "per-ip", "single ip",
+}
+var registry429Markers = []string{
+	"high volume of requests", "server is busy", "temporarily unavailable", "service unavailable", "overloaded", "try again later",
+}
+
+func parseRetryAfterHeader(hdr string) *int {
+	s := strings.TrimSpace(hdr)
+	if s == "" {
+		return nil
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return nil
+		}
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return nil
+	}
+	return &n
+}
+
+func collapseWS(s string, maxChars int) string {
+	joined := strings.Join(strings.Fields(s), " ")
+	runes := []rune(joined)
+	if len(runes) > maxChars {
+		return string(runes[:maxChars])
+	}
+	return joined
+}
+
+func extract429Detail(rawBody string) string {
+	trimmed := strings.TrimSpace(rawBody)
+	if trimmed == "" {
+		return ""
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &doc); err == nil && doc != nil {
+		var parts []string
+		if t, ok := doc["title"].(string); ok && strings.TrimSpace(t) != "" {
+			parts = append(parts, strings.TrimSpace(t))
+		}
+		if desc, ok := doc["description"].([]any); ok {
+			for _, d := range desc {
+				if s, ok := d.(string); ok && strings.TrimSpace(s) != "" {
+					parts = append(parts, strings.TrimSpace(s))
+				}
+			}
+		}
+		if len(parts) == 0 {
+			if notices, ok := doc["notices"].([]any); ok {
+				for _, n := range notices {
+					nm, ok := n.(map[string]any)
+					if !ok {
+						continue
+					}
+					if t, ok := nm["title"].(string); ok && strings.TrimSpace(t) != "" {
+						parts = append(parts, strings.TrimSpace(t))
+					}
+					if desc, ok := nm["description"].([]any); ok {
+						for _, d := range desc {
+							if s, ok := d.(string); ok && strings.TrimSpace(s) != "" {
+								parts = append(parts, strings.TrimSpace(s))
+							}
+						}
+					}
+				}
+			}
+		}
+		if len(parts) > 0 {
+			return collapseWS(strings.Join(parts, " — "), 200)
+		}
+	}
+	low := strings.ToLower(trimmed)
+	if strings.HasPrefix(low, "<!doctype") || strings.HasPrefix(low, "<html") || strings.HasPrefix(low, "<head") {
+		return ""
+	}
+	firstLine := strings.Split(strings.ReplaceAll(trimmed, "\r\n", "\n"), "\n")[0]
+	return collapseWS(firstLine, 200)
+}
+
+// rateLimitedResult builds the structured RDAP HTTP 429 error result preserving
+// the response body, Retry-After seconds, and caller vs registry attribution.
+func rateLimitedResult(rawBody string, retryAfter *int) map[string]any {
+	detail := extract429Detail(rawBody)
+	check := detail
+	if check == "" {
+		check = rawBody
+	}
+	low := strings.ToLower(check)
+	errorKind := "caller"
+	isCaller := false
+	for _, m := range caller429Markers {
+		if strings.Contains(low, m) {
+			isCaller = true
+			break
+		}
+	}
+	if !isCaller {
+		for _, m := range registry429Markers {
+			if strings.Contains(low, m) {
+				errorKind = "registry"
+				break
+			}
+		}
+	}
+	msg := "rate limited (HTTP 429)"
+	if detail != "" {
+		if errorKind == "registry" {
+			msg = "registry busy (HTTP 429): " + detail
+		} else {
+			msg = "rate limited (HTTP 429): " + detail
+		}
+	}
+	raw := `{"status":429}`
+	if strings.TrimSpace(rawBody) != "" {
+		raw = rawBody
+	}
+	out := map[string]any{
+		"outcome":   "error",
+		"error":     msg,
+		"errorKind": errorKind,
+		"raw":       raw,
+	}
+	if retryAfter != nil {
+		out["retryAfter"] = *retryAfter
+	}
+	return out
 }
 
 // freeResult is the RDAP-404 "available" result; carries the same raw marker the
@@ -263,14 +431,14 @@ func whoisLookup(domain, server string) (string, error) {
 	return string(b), nil
 }
 
-func rdapLookup(domain, base string) (map[string]any, int, error) {
+func rdapLookup(domain, base string) (rdapResp, error) {
 	return rdapGet(strings.TrimRight(base, "/") + "/domain/" + domain)
 }
 
 // rdapGet fetches an RDAP JSON document, retrying once on a transport error
 // (timeout/reset) or a 429/5xx — IP/ASN go through the single rdap.org redirector,
 // so a transient blip there must not fail an otherwise-resolvable query.
-func rdapGet(url string) (map[string]any, int, error) {
+func rdapGet(url string) (rdapResp, error) {
 	client := newHTTPClient(networkTimeout)
 	var lastErr error
 	for attempt := 0; attempt < 2; attempt++ {
@@ -282,13 +450,14 @@ func rdapGet(url string) (map[string]any, int, error) {
 			continue // retry timeouts / connection resets
 		}
 		body, _ := io.ReadAll(resp.Body)
+		retryAfter := parseRetryAfterHeader(resp.Header.Get("Retry-After"))
 		resp.Body.Close()
 		if resp.StatusCode == 429 {
 			if attempt == 0 {
 				time.Sleep(1 * time.Second)
 				continue
 			}
-			return nil, 429, nil
+			return rdapResp{code: 429, rawBody: string(body), retryAfter: retryAfter}, nil
 		}
 		if resp.StatusCode >= 500 {
 			lastErr = fmt.Errorf("rdap %s: HTTP %d", url, resp.StatusCode)
@@ -302,22 +471,22 @@ func rdapGet(url string) (map[string]any, int, error) {
 			// an HTML 404 is never an authoritative "domain is free" RDAP response.
 			trimmed := strings.ToLower(strings.TrimSpace(string(body)))
 			if strings.HasPrefix(trimmed, "<!doctype") || strings.HasPrefix(trimmed, "<html") || strings.HasPrefix(trimmed, "<head") {
-				return nil, 0, fmt.Errorf("rdap %s: HTML 404 (server misconfigured)", url)
+				return rdapResp{}, fmt.Errorf("rdap %s: HTML 404 (server misconfigured)", url)
 			}
 			var obj map[string]any
 			_ = json.Unmarshal(body, &obj)
-			return obj, 404, nil
+			return rdapResp{obj: obj, code: 404}, nil
 		}
 		if resp.StatusCode != 200 {
-			return nil, resp.StatusCode, nil
+			return rdapResp{code: resp.StatusCode}, nil
 		}
 		var obj map[string]any
 		if err := json.Unmarshal(body, &obj); err != nil {
-			return nil, resp.StatusCode, err
+			return rdapResp{code: resp.StatusCode}, err
 		}
-		return obj, 200, nil
+		return rdapResp{obj: obj, code: 200}, nil
 	}
-	return nil, 0, lastErr
+	return rdapResp{}, lastErr
 }
 
 // QueryType auto-detects domain | ip | asn (mirrors the TS getQueryType).
@@ -340,29 +509,29 @@ func QueryType(q string) string {
 // PerformIP / PerformASN resolve via the rdap.org bootstrap redirector (which
 // follows the IANA registry to the right RIR), then map with the shared mapper.
 func PerformIP(ip string) (map[string]any, error) {
-	obj, code, err := rdapGet("https://rdap.org/ip/" + ip)
+	res, err := rdapGet("https://rdap.org/ip/" + ip)
 	if err != nil {
 		return nil, err
 	}
-	if code != 200 {
-		return nil, fmt.Errorf("rdap ip lookup failed (%d) for %s", code, ip)
+	if res.code != 200 {
+		return nil, fmt.Errorf("rdap ip lookup failed (%d) for %s", res.code, ip)
 	}
-	r := rdap.MapIP(ip, obj)
-	r["raw"] = rawJSON(obj)
+	r := rdap.MapIP(ip, res.obj)
+	r["raw"] = rawJSON(res.obj)
 	return r, nil
 }
 
 func PerformASN(asn string) (map[string]any, error) {
 	num := strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(asn)), "AS")
-	obj, code, err := rdapGet("https://rdap.org/autnum/" + num)
+	res, err := rdapGet("https://rdap.org/autnum/" + num)
 	if err != nil {
 		return nil, err
 	}
-	if code != 200 {
-		return nil, fmt.Errorf("rdap asn lookup failed (%d) for %s", code, asn)
+	if res.code != 200 {
+		return nil, fmt.Errorf("rdap asn lookup failed (%d) for %s", res.code, asn)
 	}
-	r := rdap.MapASN(asn, obj)
-	r["raw"] = rawJSON(obj)
+	r := rdap.MapASN(asn, res.obj)
+	r["raw"] = rawJSON(res.obj)
 	return r, nil
 }
 
@@ -384,6 +553,10 @@ func Plan(query string) map[string]any {
 	tld := extractTLD(dom)
 	p := map[string]any{"query": query, "kind": "domain", "host": host, "domain": dom, "tld": tld}
 	if ov := engine.FindOverride(dom); ov != nil {
+		if ov.Unsupported {
+			p["source"] = "none"
+			return p
+		}
 		if ov.RdapServer != "" {
 			p["source"], p["server"] = "rdap", ov.RdapServer
 			return p
