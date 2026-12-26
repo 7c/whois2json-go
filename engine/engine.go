@@ -580,7 +580,18 @@ func fieldStatus(raw string, ex map[string]any) (any, error) {
 	if mapName == "" {
 		mapName = "epp"
 	}
-	values := kvMulti(raw, k)
+	var values []string
+	if pat, ok := spec["regex"].(string); ok && pat != "" {
+		for _, m := range re("(?im)" + pat).FindAllStringSubmatch(raw, -1) {
+			if len(m) >= 2 {
+				if v := strings.TrimSpace(m[1]); v != "" {
+					values = append(values, v)
+				}
+			}
+		}
+	} else if k != "" {
+		values = kvMulti(raw, k)
+	}
 	if sep, ok := spec["split"].(string); ok {
 		var split []string
 		for _, v := range values {

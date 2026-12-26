@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -225,6 +226,143 @@ func IsBlockedRdap404(doc map[string]any) bool {
 		}
 	}
 	return false
+}
+
+var caller429Markers = []string{
+	"your ip", "rate limit", "quota", "too many requests from", "client limit", "per-ip", "single ip",
+}
+var registry429Markers = []string{
+	"high volume of requests", "server is busy", "temporarily unavailable", "service unavailable", "overloaded", "try again later",
+}
+
+// ParseRetryAfterHeader parses a numeric HTTP Retry-After header (seconds).
+func ParseRetryAfterHeader(hdr string) *int {
+	s := strings.TrimSpace(hdr)
+	if s == "" {
+		return nil
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return nil
+		}
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return nil
+	}
+	return &n
+}
+
+func collapseWS(s string, maxChars int) string {
+	joined := strings.Join(strings.Fields(s), " ")
+	runes := []rune(joined)
+	if len(runes) > maxChars {
+		return string(runes[:maxChars])
+	}
+	return joined
+}
+
+// Extract429Detail extracts a concise human-readable message from an RDAP HTTP 429 body.
+func Extract429Detail(rawBody string) string {
+	trimmed := strings.TrimSpace(rawBody)
+	if trimmed == "" {
+		return ""
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &doc); err == nil && doc != nil {
+		var parts []string
+		if t, ok := doc["title"].(string); ok && strings.TrimSpace(t) != "" {
+			parts = append(parts, strings.TrimSpace(t))
+		}
+		if desc, ok := doc["description"].([]any); ok {
+			for _, d := range desc {
+				if s, ok := d.(string); ok && strings.TrimSpace(s) != "" {
+					parts = append(parts, strings.TrimSpace(s))
+				}
+			}
+		}
+		if len(parts) == 0 {
+			if notices, ok := doc["notices"].([]any); ok {
+				for _, n := range notices {
+					nm, ok := n.(map[string]any)
+					if !ok {
+						continue
+					}
+					if t, ok := nm["title"].(string); ok && strings.TrimSpace(t) != "" {
+						parts = append(parts, strings.TrimSpace(t))
+					}
+					if desc, ok := nm["description"].([]any); ok {
+						for _, d := range desc {
+							if s, ok := d.(string); ok && strings.TrimSpace(s) != "" {
+								parts = append(parts, strings.TrimSpace(s))
+							}
+						}
+					}
+				}
+			}
+		}
+		if len(parts) > 0 {
+			return collapseWS(strings.Join(parts, " — "), 200)
+		}
+	}
+	low := strings.ToLower(trimmed)
+	if strings.HasPrefix(low, "<!doctype") || strings.HasPrefix(low, "<html") || strings.HasPrefix(low, "<head") {
+		return ""
+	}
+	firstLine := strings.Split(strings.ReplaceAll(trimmed, "\r\n", "\n"), "\n")[0]
+	return collapseWS(firstLine, 200)
+}
+
+// ErrorKind429 classifies an RDAP HTTP 429 response body offline: returns
+// "registry" when the server reports overload/busyness without mentioning
+// client/IP rate limits, and "caller" otherwise.
+func ErrorKind429(rawBody string) string {
+	detail := Extract429Detail(rawBody)
+	check := detail
+	if check == "" {
+		check = rawBody
+	}
+	low := strings.ToLower(check)
+	for _, m := range caller429Markers {
+		if strings.Contains(low, m) {
+			return "caller"
+		}
+	}
+	for _, m := range registry429Markers {
+		if strings.Contains(low, m) {
+			return "registry"
+		}
+	}
+	return "caller"
+}
+
+// RateLimitedResult builds a structured RDAP HTTP 429 error result preserving
+// the response body, Retry-After seconds, and caller vs registry attribution.
+func RateLimitedResult(rawBody string, retryAfter *int) map[string]any {
+	detail := Extract429Detail(rawBody)
+	errorKind := ErrorKind429(rawBody)
+	msg := "rate limited (HTTP 429)"
+	if detail != "" {
+		if errorKind == "registry" {
+			msg = "registry busy (HTTP 429): " + detail
+		} else {
+			msg = "rate limited (HTTP 429): " + detail
+		}
+	}
+	raw := `{"status":429}`
+	if strings.TrimSpace(rawBody) != "" {
+		raw = rawBody
+	}
+	out := map[string]any{
+		"outcome":   "error",
+		"error":     msg,
+		"errorKind": errorKind,
+		"raw":       raw,
+	}
+	if retryAfter != nil {
+		out["retryAfter"] = *retryAfter
+	}
+	return out
 }
 
 /* ----------------------------- fields ----------------------------- */

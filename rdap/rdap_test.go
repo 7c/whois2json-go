@@ -78,3 +78,29 @@ func TestIsBlockedRdap404(t *testing.T) {
 		t.Fatalf("expected normal 404 body not to classify as blocked")
 	}
 }
+
+func TestErrorKind429Offline(t *testing.T) {
+	cases := []struct {
+		body string
+		want string
+	}{
+		{`{"title":"Too Many Requests","description":["We are currently experiencing a high volume of requests. Please try again later."]}`, "registry"},
+		{`{"description":["Server is busy now, please try again later."]}`, "registry"},
+		{`{"title":"Rate limit exceeded"}`, "caller"},
+		{`{"description":["Too many requests from your IP address. Please try again later."]}`, "caller"},
+		{"", "caller"},
+	}
+	for _, tc := range cases {
+		if got := ErrorKind429(tc.body); got != tc.want {
+			t.Errorf("ErrorKind429(%q) = %q, want %q", tc.body, got, tc.want)
+		}
+	}
+	ra := ParseRetryAfterHeader("0")
+	if ra == nil || *ra != 0 {
+		t.Fatalf("ParseRetryAfterHeader(\"0\") = %v, want 0", ra)
+	}
+	res := RateLimitedResult(cases[0].body, ra)
+	if res["errorKind"] != "registry" || res["retryAfter"] != 0 {
+		t.Fatalf("unexpected RateLimitedResult: %v", res)
+	}
+}

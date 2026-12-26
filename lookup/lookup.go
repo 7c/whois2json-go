@@ -225,136 +225,9 @@ type rdapResp struct {
 	retryAfter *int
 }
 
-var caller429Markers = []string{
-	"your ip", "rate limit", "quota", "too many requests from", "client limit", "per-ip", "single ip",
-}
-var registry429Markers = []string{
-	"high volume of requests", "server is busy", "temporarily unavailable", "service unavailable", "overloaded", "try again later",
-}
-
-func parseRetryAfterHeader(hdr string) *int {
-	s := strings.TrimSpace(hdr)
-	if s == "" {
-		return nil
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return nil
-		}
-	}
-	n, err := strconv.Atoi(s)
-	if err != nil {
-		return nil
-	}
-	return &n
-}
-
-func collapseWS(s string, maxChars int) string {
-	joined := strings.Join(strings.Fields(s), " ")
-	runes := []rune(joined)
-	if len(runes) > maxChars {
-		return string(runes[:maxChars])
-	}
-	return joined
-}
-
-func extract429Detail(rawBody string) string {
-	trimmed := strings.TrimSpace(rawBody)
-	if trimmed == "" {
-		return ""
-	}
-	var doc map[string]any
-	if err := json.Unmarshal([]byte(trimmed), &doc); err == nil && doc != nil {
-		var parts []string
-		if t, ok := doc["title"].(string); ok && strings.TrimSpace(t) != "" {
-			parts = append(parts, strings.TrimSpace(t))
-		}
-		if desc, ok := doc["description"].([]any); ok {
-			for _, d := range desc {
-				if s, ok := d.(string); ok && strings.TrimSpace(s) != "" {
-					parts = append(parts, strings.TrimSpace(s))
-				}
-			}
-		}
-		if len(parts) == 0 {
-			if notices, ok := doc["notices"].([]any); ok {
-				for _, n := range notices {
-					nm, ok := n.(map[string]any)
-					if !ok {
-						continue
-					}
-					if t, ok := nm["title"].(string); ok && strings.TrimSpace(t) != "" {
-						parts = append(parts, strings.TrimSpace(t))
-					}
-					if desc, ok := nm["description"].([]any); ok {
-						for _, d := range desc {
-							if s, ok := d.(string); ok && strings.TrimSpace(s) != "" {
-								parts = append(parts, strings.TrimSpace(s))
-							}
-						}
-					}
-				}
-			}
-		}
-		if len(parts) > 0 {
-			return collapseWS(strings.Join(parts, " — "), 200)
-		}
-	}
-	low := strings.ToLower(trimmed)
-	if strings.HasPrefix(low, "<!doctype") || strings.HasPrefix(low, "<html") || strings.HasPrefix(low, "<head") {
-		return ""
-	}
-	firstLine := strings.Split(strings.ReplaceAll(trimmed, "\r\n", "\n"), "\n")[0]
-	return collapseWS(firstLine, 200)
-}
-
-// rateLimitedResult builds the structured RDAP HTTP 429 error result preserving
-// the response body, Retry-After seconds, and caller vs registry attribution.
+// rateLimitedResult delegates to the offline rdap.RateLimitedResult helper.
 func rateLimitedResult(rawBody string, retryAfter *int) map[string]any {
-	detail := extract429Detail(rawBody)
-	check := detail
-	if check == "" {
-		check = rawBody
-	}
-	low := strings.ToLower(check)
-	errorKind := "caller"
-	isCaller := false
-	for _, m := range caller429Markers {
-		if strings.Contains(low, m) {
-			isCaller = true
-			break
-		}
-	}
-	if !isCaller {
-		for _, m := range registry429Markers {
-			if strings.Contains(low, m) {
-				errorKind = "registry"
-				break
-			}
-		}
-	}
-	msg := "rate limited (HTTP 429)"
-	if detail != "" {
-		if errorKind == "registry" {
-			msg = "registry busy (HTTP 429): " + detail
-		} else {
-			msg = "rate limited (HTTP 429): " + detail
-		}
-	}
-	raw := `{"status":429}`
-	if strings.TrimSpace(rawBody) != "" {
-		raw = rawBody
-	}
-	out := map[string]any{
-		"outcome":   "error",
-		"error":     msg,
-		"errorKind": errorKind,
-		"raw":       raw,
-	}
-	if retryAfter != nil {
-		out["retryAfter"] = *retryAfter
-	}
-	return out
+	return rdap.RateLimitedResult(rawBody, retryAfter)
 }
 
 // freeResult is the RDAP-404 "available" result; carries the same raw marker the
@@ -450,7 +323,7 @@ func rdapGet(url string) (rdapResp, error) {
 			continue // retry timeouts / connection resets
 		}
 		body, _ := io.ReadAll(resp.Body)
-		retryAfter := parseRetryAfterHeader(resp.Header.Get("Retry-After"))
+		retryAfter := rdap.ParseRetryAfterHeader(resp.Header.Get("Retry-After"))
 		resp.Body.Close()
 		if resp.StatusCode == 429 {
 			if attempt == 0 {
